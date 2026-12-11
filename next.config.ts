@@ -15,6 +15,11 @@ function assertApiUrl(phase: string) {
 export default function config(phase: string): NextConfig {
   assertApiUrl(phase);
   return {
+    experimental: {
+      // How long an open tab reuses a page it already has when navigating by link. The default
+      // for these pre-rendered pages is 5 minutes, which hid admin edits; `dynamic` is already 0.
+      staleTimes: { static: 30 },
+    },
     images: {
       // Only the client's own Cloudinary cloud: otherwise anyone could run other accounts' images through this site's optimizer quota.
       remotePatterns: [{ protocol: "https", hostname: "res.cloudinary.com", pathname: "/xpkfxmgn/**" }],

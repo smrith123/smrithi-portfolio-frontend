@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, type FocusEvent } from "react";
+import { useEffect, useRef, type FocusEvent, type PointerEvent } from "react";
 import { motion, useAnimationFrame, useInView, useMotionValue, useReducedMotion } from "motion/react";
 import type { Project } from "@/types/content";
 import { ProjectCard } from "./ProjectCard";
@@ -9,6 +9,14 @@ import { ProjectCard } from "./ProjectCard";
 const SPEED = 0.045;
 /** Time constant of the ease back up to speed after a pause. */
 const RAMP_MS = 280;
+/** How far a press must move sideways before it is a drag, not a click or tap. */
+const DRAG_SLOP = 6;
+/** Time constant of the glide after a flick, and the fastest flick it takes (px per ms). */
+const GLIDE_MS = 325;
+const MAX_FLICK = 3;
+
+/** The same strip position, brought into one period (-period, 0], where the copies cover the panel. */
+const wrap = (x: number, period: number) => (period ? -((((-x % period) + period) % period)) : x);
 
 /*
  * Card widths match the static grid at every breakpoint: one per view below sm,
@@ -37,7 +45,10 @@ const REAL = 1;
  * More than three projects: the cards drift left in a seamless loop across the
  * whole dark panel. It stops the instant a pointer (mouse, pen or finger) is on
  * the strip or a card has keyboard focus, and eases back up to speed afterwards.
- * With reduced motion it is a plain swipeable row instead.
+ * It can be dragged (finger or mouse, gliding on after a flick) and scrolled
+ * sideways (trackpad, Shift + wheel); vertical swipes and wheels stay with the
+ * page, and a drag never opens the card it started on.
+ * With reduced motion it is a plain swipeable row instead (mouse drag included).
  *
  * The section it sits in must clip horizontally (`overflow-x-clip`): that is
  * the only edge the cards are cut at, and it is the edge of the dark panel.
@@ -48,6 +59,12 @@ export function ProjectsMarquee({ items }: { items: Project[] }) {
   const period = useRef(0);
   const speed = useRef(0);
   const hold = useRef({ pointer: false, focus: false });
+  /** The press being tracked; `dragging` once it has moved sideways past DRAG_SLOP. */
+  const press = useRef<{ id: number; x0: number; y0: number; from: number; dragging: boolean; lastX: number; lastT: number; v: number } | null>(null);
+  /** Set by a drag, so the click that ends it doesn't open a card. Cleared by the next press. */
+  const dragged = useRef(false);
+  /** px per ms the strip glides on after a flick, decaying to rest. */
+  const glide = useRef(0);
 
   const x = useMotionValue(0);
   const reduce = useReducedMotion();
@@ -67,14 +84,71 @@ export function ProjectsMarquee({ items }: { items: Project[] }) {
   }, []);
 
   useAnimationFrame((_, delta) => {
-    if (reduce || !inView || !period.current) return;
+    if (reduce || !inView || !period.current || press.current?.dragging) return;
     const dt = Math.min(delta, 100); // a backgrounded tab must not fast-forward the strip
     const target = hold.current.pointer || hold.current.focus ? 0 : SPEED;
     // Stop dead on pause; ease back up on resume.
     speed.current = target === 0 ? 0 : speed.current + (target - speed.current) * Math.min(1, dt / RAMP_MS);
-    if (!speed.current) return;
-    x.set(-((-x.get() + speed.current * dt) % period.current));
+    glide.current = Math.abs(glide.current) < 0.01 ? 0 : glide.current * Math.exp(-dt / GLIDE_MS);
+    if (!speed.current && !glide.current) return;
+    x.set(wrap(x.get() + (glide.current - speed.current) * dt, period.current));
   });
+
+  // Sideways wheel: a trackpad swipe, or Shift + wheel. Not a React handler: those are passive and can't keep the page from scrolling.
+  useEffect(() => {
+    const el = viewport.current;
+    if (!el || reduce) return; // the reduced-motion row scrolls natively
+    const onWheel = (e: WheelEvent) => {
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientWidth : 1;
+      const dx = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.shiftKey ? e.deltaY : 0) * unit;
+      if (!dx) return; // vertical scrolling stays with the page
+      e.preventDefault();
+      glide.current = 0;
+      x.set(wrap(x.get() - dx, period.current));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [reduce, x]);
+
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    dragged.current = false;
+    // The reduced-motion row pans natively under a finger or pen; only the mouse needs help there.
+    if (!e.isPrimary || e.button !== 0 || (reduce && e.pointerType !== "mouse")) return;
+    glide.current = 0;
+    const from = reduce ? e.currentTarget.scrollLeft : x.get();
+    press.current = { id: e.pointerId, x0: e.clientX, y0: e.clientY, from, dragging: false, lastX: e.clientX, lastT: e.timeStamp, v: 0 };
+    if (e.pointerType === "mouse") e.currentTarget.dataset.grabbing = "";
+  };
+
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const p = press.current;
+    if (!p || e.pointerId !== p.id) return;
+    const dx = e.clientX - p.x0;
+    if (!p.dragging) {
+      if (Math.abs(dx) < DRAG_SLOP || Math.abs(dx) < Math.abs(e.clientY - p.y0)) return;
+      p.dragging = dragged.current = true;
+      // Captured only once it is a drag: capturing on press would retarget the click away from a card's link.
+      e.currentTarget.setPointerCapture(e.pointerId);
+      if (reduce) e.currentTarget.style.scrollSnapType = "none";
+    }
+    const dt = e.timeStamp - p.lastT;
+    if (dt > 0) p.v = 0.8 * ((e.clientX - p.lastX) / dt) + 0.2 * p.v;
+    p.lastX = e.clientX;
+    p.lastT = e.timeStamp;
+    if (reduce) e.currentTarget.scrollLeft = p.from - dx;
+    else x.set(wrap(p.from + dx, period.current));
+  };
+
+  const onPointerEnd = (e: PointerEvent<HTMLDivElement>) => {
+    const p = press.current;
+    if (!p || e.pointerId !== p.id) return;
+    press.current = null;
+    delete e.currentTarget.dataset.grabbing;
+    if (!p.dragging) return;
+    if (reduce) e.currentTarget.style.scrollSnapType = ""; // snaps to the nearest card
+    // A flick glides on; a release after holding still just stops.
+    else if (e.type === "pointerup" && e.timeStamp - p.lastT < 80) glide.current = Math.max(-MAX_FLICK, Math.min(MAX_FLICK, p.v));
+  };
 
   const onFocus = (e: FocusEvent<HTMLDivElement>) => {
     hold.current.focus = true;
@@ -93,12 +167,24 @@ export function ProjectsMarquee({ items }: { items: Project[] }) {
         ref={viewport}
         onPointerEnter={() => (hold.current.pointer = true)}
         onPointerLeave={() => (hold.current.pointer = false)}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerEnd}
+        onPointerCancel={onPointerEnd}
+        // No text selection, native link/image drag or focus on press: a drag moves the strip instead.
+        onMouseDown={(e) => e.button === 0 && e.preventDefault()}
+        onClickCapture={(e) => {
+          if (!dragged.current) return;
+          e.preventDefault();
+          e.stopPropagation();
+        }}
         onFocus={onFocus}
         onBlur={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget)) hold.current.focus = false;
         }}
         // Reduced motion: a native scroller that bleeds to the panel edges, padded so the first and last cards rest on the content edges.
-        className="[--bleed:calc((100vw_-_100cqw)/2)] motion-reduce:-mx-(--bleed) motion-reduce:snap-x motion-reduce:snap-mandatory motion-reduce:overflow-x-auto motion-reduce:scroll-px-(--bleed) motion-reduce:px-(--bleed)"
+        // touch-pan-y: the browser keeps vertical swipes (page scroll), sideways ones come here as a drag.
+        className="cursor-grab touch-pan-y touch-pinch-zoom data-grabbing:cursor-grabbing motion-reduce:touch-auto [&_a]:cursor-[inherit] [--bleed:calc((100vw_-_100cqw)/2)] motion-reduce:-mx-(--bleed) motion-reduce:snap-x motion-reduce:snap-mandatory motion-reduce:overflow-x-auto motion-reduce:scroll-px-(--bleed) motion-reduce:px-(--bleed)"
       >
         {/* Shifted one period left in CSS, so the real cards start on the content edge from the first paint. */}
         <motion.div

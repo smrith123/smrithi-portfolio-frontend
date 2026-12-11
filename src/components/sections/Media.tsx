@@ -112,12 +112,17 @@ function SideCard({ item }: { item: MediaItem }) {
   );
 }
 
+/** The H.264 MP4 copy Cloudinary makes of each uploaded video (the backend's PLAYABLE_VIDEO); any other URL as it is. */
+const playableVideo = (url: string) =>
+  url.includes("/video/upload/") ? url.replace("/video/upload/", "/video/upload/vc_h264/").replace(/\.[a-z0-9]+$/i, ".mp4") : url;
+
 function VideoCard({ item, compact = false }: { item: MediaItem; compact?: boolean }) {
   const video = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(true);
   const [progress, setProgress] = useState(0);
   const playable = Boolean(item.videoSrc);
+  const h264 = item.videoSrc && playableVideo(item.videoSrc);
   /*
    * A <video> poster bypasses next/image, so it would fetch the original upload
    * (up to ~500 KB PNGs on Cloudinary). Route it through the optimizer instead,
@@ -155,14 +160,17 @@ function VideoCard({ item, compact = false }: { item: MediaItem; compact?: boole
       {playable ? (
         <video
           ref={video}
-          src={item.videoSrc}
           poster={poster}
           muted={muted}
           playsInline
           loop
           preload="none"
           className="absolute inset-0 h-full w-full object-cover"
-        />
+        >
+          {/* The H.264 copy plays in every browser (an iPhone's HEVC .mov only plays in Safari); the original stands in until Cloudinary has made it. */}
+          {h264 !== item.videoSrc && <source src={h264} type="video/mp4" />}
+          <source src={item.videoSrc} />
+        </video>
       ) : (
         <Image src={item.poster} alt={item.title} fill sizes={compact ? "90vw" : "(min-width: 1024px) 460px, 60vw"} className="object-cover" />
       )}

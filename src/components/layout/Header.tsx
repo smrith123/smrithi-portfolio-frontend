@@ -1,7 +1,6 @@
 "use client";
 
 /* eslint-disable @next/next/no-img-element -- icon vector exported from the design */
-import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { vectors } from "@/content/assets";
@@ -100,13 +99,13 @@ export function Header({ nav, variant = "floating", back }: HeaderProps) {
         >
           <div className="flex w-full max-w-[1178px] items-center justify-between rounded-[40px] bg-pink/25 px-4 py-2 md:px-6">
             {back && (
-              <Link
+              <a
                 href={back.href}
                 className="flex items-center gap-2 font-body font-light text-[16px] text-white transition-opacity duration-200 hover:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white md:gap-2.5 md:text-[24px]"
               >
                 <img src={vectors.arrowBack} alt="" width={32} height={32} className="size-6 md:size-8" />
                 {back.label}
-              </Link>
+              </a>
             )}
             {toggle}
           </div>
@@ -193,6 +192,11 @@ const GLYPHS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const SCRAMBLE_MS = 480;
 
 /** Nav link whose letters shuffle and settle left-to-right on hover/focus. */
+/*
+ * Plain links, not next/link: a click loads the page fresh from the server, so an edit saved in the
+ * admin shows at once. next/link reuses a page it already loaded for at least 30 seconds (Next's
+ * floor for staleTimes), which read as edits not going live. Home-page section links still scroll in place.
+ */
 function ScrambleLink({ href, children, onClick }: { href: string; children: string; onClick: () => void }) {
   const [shown, setShown] = useState(children);
   const raf = useRef(0);
@@ -219,7 +223,7 @@ function ScrambleLink({ href, children, onClick }: { href: string; children: str
   useEffect(() => () => cancelAnimationFrame(raf.current), []);
 
   return (
-    <Link
+    <a
       href={href}
       onClick={onClick}
       onMouseEnter={scramble}
@@ -232,7 +236,7 @@ function ScrambleLink({ href, children, onClick }: { href: string; children: str
       <span aria-hidden className="inline-block text-center" style={{ minWidth: `${children.length}ch` }}>
         {shown}
       </span>
-    </Link>
+    </a>
   );
 }
 
